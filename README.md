@@ -15,7 +15,8 @@
   weighting library.
 - `experiments/cifar10/` contains CIFAR-10 metasmoothness and MGD studies.
 - `experiments/cifar100_lt/` contains CIFAR-100-LT data helpers, sweeps, MGD studies, and renderers.
-- `experiments/imagenet_lt/` contains ImageNet-LT preparation, training, comparison, and summaries.
+- `experiments/imagenet_lt/` contains the 1000-class ImageNet-LT preparation, training, comparison, and summaries.
+- `experiments/imagenet100_lt_canonical/` builds the canonical ImageNet-100-LT-16k dataset (see below).
 - `experiments/vit/` contains dataset-independent ViT probes and benchmarks.
 - `tools/` contains repository maintenance utilities; notebook migration helpers live under
   `tools/notebooks/`.
@@ -28,6 +29,31 @@ python -m experiments.cifar100_lt.vit_mgd --help
 python -m experiments.imagenet_lt.compare_mgd --help
 python -m tools.build_cifar_cache ./data
 ```
+
+### Canonical ImageNet-100-LT-16k dataset
+
+The fixed, self-contained ImageNet-100-LT used as a constant across experiments is published on
+the Hub as [`quinnlue/imagenet100-lt-16k`](https://huggingface.co/datasets/quinnlue/imagenet100-lt-16k)
+(private). It is built from [`clane9/imagenet-100`](https://huggingface.co/datasets/clane9/imagenet-100)
+by `experiments/imagenet100_lt_canonical/make_dataset.py` (build + DINOv2 embeddings + clustering)
+and `upload.py`. Two reproducible checkpoints are tagged in the repo:
+
+- `checkpoint-1`: 16k long-tail `train` (imbalance factor 100) + 2k `validation` + 2k `test`
+  (20/class from the official val split), all standardized to 256×256 RGB. Columns: `image`,
+  `label` (100-way), `source_split`, `source_row_id`, `image_sha256`.
+- `checkpoint-2`: the above plus `dinov2_embedding` (384-d, `facebook/dinov2-small`,
+  `last_hidden_state[:,0]`) and `cluster_id` (0–127, spherical k-means k=128 fit on `train`,
+  all splits assigned to the nearest centroid).
+
+Load a pinned checkpoint instead of rebuilding:
+
+```python
+from datasets import load_dataset
+
+ds = load_dataset("quinnlue/imagenet100-lt-16k", revision="checkpoint-2")
+```
+
+See `experiments/imagenet100_lt_canonical/README.md` for seeds and provenance.
 
 ---
 

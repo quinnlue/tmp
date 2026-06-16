@@ -185,6 +185,21 @@ SMOOTH_GN_ROUTINE = Routine(
     name="smooth_gn",
 )
 
+# The smooth menu applied to the deeper Bottleneck ResNet (see ``SmoothResNet``).
+# GroupNorm (no running-stat buffers), average pooling, and a 10x-smaller final
+# layer -- the same metasmoothness levers as ``SMOOTH_GN_ROUTINE``, just carried
+# into a ResNet-101-style topology.  ``width`` is left at 1.0 here because the
+# Bottleneck builder controls capacity through its own ``base_width`` argument.
+SMOOTH_RESNET_GN_ROUTINE = Routine(
+    pool="avg",
+    bn_before_act=True,
+    final_scale=10.0,
+    width=1.0,
+    smooth_act=False,
+    norm="gn",
+    name="smooth_resnet_gn",
+)
+
 
 def _pool2x2(x: Tensor, mode: str) -> Tensor:
     """Atomics-free (hence deterministic) 2x2 stride-2 spatial pooling."""
@@ -276,6 +291,176 @@ class ResNet9(nn.Module):
         x = x + self.res2(x)
         x = _global_pool(x, self.pool_mode)
         return self.head(x) / self.final_scale
+
+
+# --------------------------------------------------------------------------- #
+# Deeper Bottleneck ResNet (ResNet-50/101-style topology), REPLAY-safe
+# --------------------------------------------------------------------------- #
+class SmoothBottleneck(nn.Module):
+    """A ResNet Bottleneck block written to be safe for the functional /
+    REPLAY engine: GroupNorm (no running-stat buffers), an **out-of-place**
+    residual add (no ``+=``), and ``inplace=False`` activations so the graph is
+    cleanly twice-differentiable.  Normalization is placed *before* the
+    activation throughout (the paper's smooth choice); the residual sum is taken
+    before the final activation, exactly as in a standard Bottleneck.
+    """
+
+    expansion = 4
+
+    def __init__(
+        self,
+        in_channels: int,
+        planes: int,
+        *,
+        stride: int,
+        norm: str,
+        gn_groups: int,
+        smooth_act: bool,
+    ) -> None:
+        super().__init__()
+        out_channels = planes * self.expansion
+        self.conv1 = nn.Conv2d(in_channels, planes, kernel_size=1, bias=False)
+        self.norm1 = _make_norm(planes, norm, gn_groups)
+        self.conv2 = nn.Conv2d(
+            planes, planes, kernel_size=3, stride=stride, padding=1, bias=False
+        )
+        self.norm2 = _make_norm(planes, norm, gn_groups)
+        self.conv3 = nn.Conv2d(planes, out_channels, kernel_size=1, bias=False)
+        self.norm3 = _make_norm(out_channels, norm, gn_groups)
+        self.act = nn.GELU() if smooth_act else nn.ReLU(inplace=False)
+        if stride != 1 or in_channels != out_channels:
+            self.downsample: nn.Module | None = nn.Sequential(
+                nn.Conv2d(
+                    in_channels, out_channels, kernel_size=1, stride=stride, bias=False
+                ),
+                _make_norm(out_channels, norm, gn_groups),
+            )
+        else:
+            self.downsample = None
+
+    def forward(self, x: Tensor) -> Tensor:
+        identity = x if self.downsample is None else self.downsample(x)
+        out = self.act(self.norm1(self.conv1(x)))
+        out = self.act(self.norm2(self.conv2(out)))
+        out = self.norm3(self.conv3(out))
+        out = out + identity  # out-of-place; in-place add breaks REPLAY's graph
+        return self.act(out)
+
+
+class SmoothResNet(nn.Module):
+    """A Bottleneck ResNet (ResNet-50/101-style ``[3, 4, 23, 3]`` topology)
+    parameterised by a :class:`Routine`, sized for small (e.g. 64px) inputs and
+    safe for the functional / REPLAY metagradient engine.
+
+    Differences from the torchvision ResNet that matter for metagradients:
+
+      * **GroupNorm** (``routine.norm == "gn"``) -- no running-stat buffers, so
+        the functional engine differentiates training exactly.
+      * **Average-pool stem** instead of max pooling (a smoothness lever), and an
+        average global pool before the head.
+      * **Out-of-place** residual additions and ``inplace=False`` activations.
+      * Final logits divided by ``routine.final_scale`` (the paper's 10x lever).
+
+    Capacity is set by ``base_width`` (channels of the first stage's bottleneck;
+    torchvision uses 64).  ``base_width=40`` lands the ``[3,4,23,3]`` model at
+    ~17M parameters -- inside the 10-20M target.
+    """
+
+    def __init__(
+        self,
+        routine: Routine,
+        *,
+        num_classes: int = 100,
+        layers: tuple[int, int, int, int] = (3, 4, 23, 3),
+        base_width: int = 40,
+        in_channels: int = 3,
+    ) -> None:
+        super().__init__()
+        if any(count <= 0 for count in layers):
+            raise ValueError("each stage must have at least one block")
+        if base_width <= 0:
+            raise ValueError("base_width must be positive")
+        self.routine = routine
+        self.pool_mode = routine.pool
+        self.final_scale = routine.final_scale
+        act: nn.Module = nn.GELU() if routine.smooth_act else nn.ReLU(inplace=False)
+
+        # Stem: 7x7 stride-2 conv + GroupNorm + activation, then a deterministic
+        # 2x2 average pool (replacing the usual max pool).
+        self.stem_conv = nn.Conv2d(
+            in_channels, base_width, kernel_size=7, stride=2, padding=3, bias=False
+        )
+        self.stem_norm = _make_norm(base_width, routine.norm, routine.gn_groups)
+        self.stem_act = act
+
+        self._in_channels = base_width
+        self.stage1 = self._make_stage(base_width * 1, layers[0], stride=1)
+        self.stage2 = self._make_stage(base_width * 2, layers[1], stride=2)
+        self.stage3 = self._make_stage(base_width * 4, layers[2], stride=2)
+        self.stage4 = self._make_stage(base_width * 8, layers[3], stride=2)
+        self.head = nn.Linear(base_width * 8 * SmoothBottleneck.expansion, num_classes)
+
+    def _make_stage(self, planes: int, num_blocks: int, *, stride: int) -> nn.Sequential:
+        blocks: list[nn.Module] = []
+        for block_index in range(num_blocks):
+            blocks.append(
+                SmoothBottleneck(
+                    self._in_channels,
+                    planes,
+                    stride=stride if block_index == 0 else 1,
+                    norm=self.routine.norm,
+                    gn_groups=self.routine.gn_groups,
+                    smooth_act=self.routine.smooth_act,
+                )
+            )
+            self._in_channels = planes * SmoothBottleneck.expansion
+        return nn.Sequential(*blocks)
+
+    def forward(self, x: Tensor) -> Tensor:
+        x = self.stem_act(self.stem_norm(self.stem_conv(x)))
+        x = _pool2x2(x, "avg")
+        x = self.stage1(x)
+        x = self.stage2(x)
+        x = self.stage3(x)
+        x = self.stage4(x)
+        x = _global_pool(x, self.pool_mode)
+        return self.head(x) / self.final_scale
+
+
+def count_parameters(model: nn.Module) -> int:
+    return int(sum(parameter.numel() for parameter in model.parameters()))
+
+
+def build_smooth_resnet(
+    routine: Routine = SMOOTH_RESNET_GN_ROUTINE,
+    *,
+    num_classes: int = 100,
+    layers: tuple[int, int, int, int] = (3, 4, 23, 3),
+    base_width: int = 40,
+    in_channels: int = 3,
+    param_bounds: tuple[int, int] | None = (12_000_000, 18_000_000),
+) -> SmoothResNet:
+    """Build a :class:`SmoothResNet` and (optionally) assert its parameter count
+    is within ``param_bounds`` so the capacity target stays honest if the
+    topology is edited.  The default ``[3,4,23,3]`` / ``base_width=40`` model has
+    ~17M parameters.
+    """
+    model = SmoothResNet(
+        routine,
+        num_classes=num_classes,
+        layers=layers,
+        base_width=base_width,
+        in_channels=in_channels,
+    )
+    if param_bounds is not None:
+        total = count_parameters(model)
+        low, high = param_bounds
+        if not low <= total <= high:
+            raise ValueError(
+                f"SmoothResNet has {total:,} parameters, outside the target "
+                f"[{low:,}, {high:,}]; adjust base_width or layers"
+            )
+    return model
 
 
 # --------------------------------------------------------------------------- #
