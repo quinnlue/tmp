@@ -54,6 +54,10 @@ def cosine_similarity(a: Tensor | list[float], b: Tensor | list[float]) -> float
     right = torch.as_tensor(b, dtype=torch.float64)
     if left.shape != right.shape:
         raise ValueError("cosine vectors must have the same shape")
+    # A degenerate depth (NaN/Inf metagradient that froze z) has no meaningful
+    # direction; report NaN rather than a misleading 0/1.
+    if not bool(torch.isfinite(left).all()) or not bool(torch.isfinite(right).all()):
+        return float("nan")
     left_norm = float(left.norm().item())
     right_norm = float(right.norm().item())
     if left_norm == 0.0 and right_norm == 0.0:

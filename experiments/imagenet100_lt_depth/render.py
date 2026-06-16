@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,35 @@ def fmt(value: Any) -> str:
     if isinstance(value, float):
         return f"{value:.4f}"
     return str(value)
+
+
+def fmt_sci(value: float) -> str:
+    if value != value:  # NaN
+        return "NaN"
+    if value in (float("inf"), float("-inf")):
+        return "inf"
+    return f"{value:.2e}"
+
+
+def metagradient_stats(payload: dict[str, Any]) -> dict[str, Any]:
+    """Summarize the metagradient magnitude / numerical health for a depth.
+
+    The headline finding of this study: |dphi/dz| explodes with the inner unroll
+    length and overflows to NaN at deep horizons, so report grad@z0 norm, the max
+    norm over meta-steps, and whether the metagradient stayed finite.
+    """
+    g0 = payload.get("metagradient_at_z0", []) or []
+    g0_finite = bool(g0) and all(math.isfinite(x) for x in g0)
+    g0_norm = math.sqrt(sum(x * x for x in g0)) if g0_finite else float("nan")
+    norms = [h.get("gradient_norm", float("nan")) for h in payload.get("history", [])]
+    finite_norms = [x for x in norms if isinstance(x, (int, float)) and math.isfinite(x)]
+    max_norm = max(finite_norms) if finite_norms else float("nan")
+    all_finite = g0_finite and len(finite_norms) == len(norms) and bool(norms)
+    return {
+        "g0_norm": g0_norm,
+        "max_norm": max_norm,
+        "finite": "yes" if all_finite else "NO",
+    }
 
 
 def metric(payload: dict[str, Any], split: str, name: str) -> str:
@@ -52,21 +82,30 @@ def build_report(artifact_dir: Path) -> str:
             [
                 "## Search Summary",
                 "",
-                "| Depth | Inner steps | Min CE step | Final CE | Final acc | Entropy | ESS |",
-                "|---:|---:|---:|---:|---:|---:|---:|",
+                "Metagradient health is the headline: `grad@z0` is the L2 norm of "
+                "dphi/dz at z=0, `max||grad||` the largest norm over meta-steps. The "
+                "norm explodes with the inner unroll length and overflows to NaN at "
+                "deep horizons; once NaN, the sign-based outer step freezes z, so that "
+                "depth's curation collapses to the uniform baseline.",
+                "",
+                "| Depth | Inner steps | grad@z0 norm | max \\|\\|grad\\|\\| | metagrad finite | Min CE step | Final CE | Final acc | ESS |",
+                "|---:|---:|---:|---:|:--:|---:|---:|---:|---:|",
             ]
         )
         for path in search_paths:
             payload = load_json(path)
             final = payload["history"][-1]
+            stats = metagradient_stats(payload)
             lines.append(
-                "| {depth} | {inner_steps} | {min_step} | {ce} | {acc} | {entropy} | {ess} |".format(
+                "| {depth} | {inner_steps} | {g0} | {mx} | {finite} | {min_step} | {ce} | {acc} | {ess} |".format(
                     depth=payload["depth_epochs"],
                     inner_steps=payload["inner_steps"],
+                    g0=fmt_sci(stats["g0_norm"]),
+                    mx=fmt_sci(stats["max_norm"]),
+                    finite=stats["finite"],
                     min_step=payload["min_val_ce_step"],
                     ce=fmt(final["objective_ce"]),
                     acc=fmt(final["objective_balanced_acc"]),
-                    entropy=fmt(final["entropy"]),
                     ess=fmt(final["effective_sample_size"]),
                 )
             )

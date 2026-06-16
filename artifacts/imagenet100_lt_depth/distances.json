@@ -1,0 +1,72 @@
+{
+  "convergence_to_deepest": [
+    {
+      "depth": 9,
+      "hellinger": 0.05067523414779855,
+      "jensen_shannon": 0.0025648395272785335,
+      "metagradient_at_z0_cosine": NaN,
+      "reference_depth": 32,
+      "symmetric_kl": 0.01028452975297868,
+      "total_variation": 0.05668700031232523,
+      "z_deviation_cosine": 0.0
+    },
+    {
+      "depth": 18,
+      "hellinger": 0.04326645835546886,
+      "jensen_shannon": 0.001870498510578493,
+      "metagradient_at_z0_cosine": NaN,
+      "reference_depth": 32,
+      "symmetric_kl": 0.007493913395801618,
+      "total_variation": 0.04837993798651576,
+      "z_deviation_cosine": 0.0
+    },
+    {
+      "depth": 32,
+      "hellinger": 0.0,
+      "jensen_shannon": 0.0,
+      "metagradient_at_z0_cosine": NaN,
+      "reference_depth": 32,
+      "symmetric_kl": 0.0,
+      "total_variation": 0.0,
+      "z_deviation_cosine": 1.0
+    }
+  ],
+  "deepest_depth": 32,
+  "depths": [
+    9,
+    18,
+    32
+  ],
+  "pairwise": [
+    {
+      "depth_a": 9,
+      "depth_b": 18,
+      "hellinger": 0.068256244268475,
+      "jensen_shannon": 0.00464829283351233,
+      "metagradient_at_z0_cosine": -0.24715287629488586,
+      "symmetric_kl": 0.018678510116449214,
+      "total_variation": 0.07679741756838677,
+      "z_deviation_cosine": -0.05603989230466956
+    },
+    {
+      "depth_a": 9,
+      "depth_b": 32,
+      "hellinger": 0.05067523414779855,
+      "jensen_shannon": 0.0025648395272785335,
+      "metagradient_at_z0_cosine": NaN,
+      "symmetric_kl": 0.01028452975297868,
+      "total_variation": 0.05668700031232523,
+      "z_deviation_cosine": 0.0
+    },
+    {
+      "depth_a": 18,
+      "depth_b": 32,
+      "hellinger": 0.04326645835546886,
+      "jensen_shannon": 0.001870498510578493,
+      "metagradient_at_z0_cosine": NaN,
+      "symmetric_kl": 0.007493913395801618,
+      "total_variation": 0.04837993798651576,
+      "z_deviation_cosine": 0.0
+    }
+  ]
+}
