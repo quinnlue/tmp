@@ -66,6 +66,10 @@ class Config:
     branching_factor: int = 4
     num_clusters: int = NUM_CLUSTERS
     budget_cap_depth: int = 32
+    # Precision of the REPLAY metagradient search: "fp32" (default) or "fp64".
+    # fp64 only changes the overflow ceiling; it does not fix an ill-conditioned
+    # (exploding) metagradient. The full recipe / reeval always stay fp16.
+    search_dtype: str = "fp32"
 
 
 @dataclass(frozen=True)
@@ -197,13 +201,14 @@ def eval_pooled(
     labels: Tensor,
     *,
     batch_size: int,
+    dtype: torch.dtype = torch.float32,
 ) -> tuple[float, float]:
     total_loss = 0.0
     correct = 0
     n = labels.numel()
     device = labels.device
     for start in range(0, n, batch_size):
-        chunk_images = normalize_images(images[start : start + batch_size], device)
+        chunk_images = normalize_images(images[start : start + batch_size], device, dtype=dtype)
         chunk_labels = labels[start : start + batch_size]
         logits = functional_call(model, (state.parameters, state.buffers), (chunk_images,))
         total_loss += float(per_example_cross_entropy_loss(logits, chunk_labels).sum().item())
@@ -236,6 +241,7 @@ def objective_ce_and_parameter_grads(
     labels: Tensor,
     *,
     batch_size: int,
+    dtype: torch.dtype = torch.float32,
 ) -> tuple[float, tuple[Tensor, ...]]:
     """Full validation CE plus its adjoint wrt final parameters.
 
@@ -249,7 +255,7 @@ def objective_ce_and_parameter_grads(
     total_loss = 0.0
     n = labels.numel()
     for start in range(0, n, batch_size):
-        chunk_images = normalize_images(images[start : start + batch_size], labels.device)
+        chunk_images = normalize_images(images[start : start + batch_size], labels.device, dtype=dtype)
         chunk_labels = labels[start : start + batch_size]
         logits = functional_call(model, (state.parameters, state.buffers), (chunk_images,))
         losses = per_example_cross_entropy_loss(logits, chunk_labels)
@@ -310,9 +316,10 @@ def run_search_at_depth(
     model: VisionTransformerClassifier | None = None,
 ) -> dict[str, Any]:
     configure_replay_determinism(config.seed, tf32=False)
+    dtype = torch.float64 if config.search_dtype == "fp64" else torch.float32
     if model is None:
         model = build_model()
-    model = model.to(device=device, dtype=torch.float32)
+    model = model.to(device=device, dtype=dtype)
     model.train()
     initial_state = initialize_train_state(model)
     schedule = build_inner_schedule(
@@ -324,12 +331,12 @@ def run_search_at_depth(
     )
     total_steps = len(schedule)
     steps_per_epoch = math.ceil(data.train_labels.numel() / config.batch_size)
-    base = spec.base_group_masses
+    base = spec.base_group_masses.to(dtype)
     betas = (0.9, 0.999)
 
     def replay_step(state, step_index: int, replay_z: Tensor, create_graph: bool):
         positions = schedule[step_index]
-        images = normalize_images(data.train_images.index_select(0, positions), device)
+        images = normalize_images(data.train_images.index_select(0, positions), device, dtype=dtype)
         labels = data.train_labels.index_select(0, positions)
         group_ids = spec.group_ids.index_select(0, positions)
         effective = effective_group_logits(replay_z, base, config.temperature)
@@ -356,7 +363,7 @@ def run_search_at_depth(
         )
         return next_state
 
-    z = torch.zeros(spec.num_groups, dtype=torch.float32, device=device, requires_grad=True)
+    z = torch.zeros(spec.num_groups, dtype=dtype, device=device, requires_grad=True)
     history: list[dict[str, Any]] = []
     z_trajectory: list[Tensor] = []
     gradient_trajectory: list[Tensor] = []
@@ -376,6 +383,7 @@ def run_search_at_depth(
             data.val_images,
             data.val_labels,
             batch_size=config.eval_batch_size,
+            dtype=dtype,
         )
         (gradient,) = torch.autograd.grad(
             tuple(final_state.parameters.values()),
@@ -388,6 +396,7 @@ def run_search_at_depth(
             data.val_images,
             data.val_labels,
             batch_size=config.eval_batch_size,
+            dtype=dtype,
         )
         gradient_trajectory.append(gradient.detach().clone())
         record: dict[str, Any] = {
@@ -441,6 +450,7 @@ def run_search_at_depth(
         "temperature": config.temperature,
         "num_clusters": spec.num_groups,
         "seed": config.seed,
+        "search_dtype": config.search_dtype,
         "selected_step": config.meta_steps,
         "min_val_ce_step": min_val_ce_step,
         "cluster_base_masses": base.detach().cpu().tolist(),
@@ -619,6 +629,7 @@ def parse_args() -> tuple[Config, str, str | None]:
     parser.add_argument("--branching-factor", type=int, default=Config.branching_factor)
     parser.add_argument("--num-clusters", type=int, default=Config.num_clusters)
     parser.add_argument("--budget-cap-depth", type=int, default=Config.budget_cap_depth)
+    parser.add_argument("--search-dtype", choices=("fp32", "fp64"), default=Config.search_dtype)
     args = parser.parse_args()
     config = Config(
         cache_dir=args.cache_dir,
@@ -641,6 +652,7 @@ def parse_args() -> tuple[Config, str, str | None]:
         branching_factor=args.branching_factor,
         num_clusters=args.num_clusters,
         budget_cap_depth=args.budget_cap_depth,
+        search_dtype=args.search_dtype,
     )
     return config, args.phase, args.depths
 

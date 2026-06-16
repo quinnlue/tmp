@@ -62,15 +62,19 @@ def build_model() -> VisionTransformerClassifier:
     )
 
 
-def normalize_images(images: Tensor, device: torch.device | None = None) -> Tensor:
+def normalize_images(
+    images: Tensor,
+    device: torch.device | None = None,
+    dtype: torch.dtype = torch.float32,
+) -> Tensor:
     target_device = device or images.device
     if images.ndim != 4:
         raise ValueError("images must have shape [N, C, H, W] or [N, H, W, C]")
     if images.shape[1] == 3:
-        result = images.to(device=target_device, dtype=torch.float32)
+        result = images.to(device=target_device, dtype=dtype)
     elif images.shape[-1] == 3:
         result = (
-            images.to(device=target_device, dtype=torch.float32)
+            images.to(device=target_device, dtype=dtype)
             .permute(0, 3, 1, 2)
             .contiguous()
         )

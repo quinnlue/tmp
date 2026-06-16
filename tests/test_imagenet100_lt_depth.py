@@ -151,3 +151,53 @@ def test_distance_metrics_are_symmetric_and_bounded() -> None:
     assert 0.0 <= distances.total_variation(p, q) <= 1.0
     assert 0.0 <= distances.hellinger(p, q) <= 1.0
 
+
+def test_fp64_search_runs_and_is_finite() -> None:
+    generator = torch.Generator().manual_seed(0)
+    n_pool = 16
+    labels = torch.tensor([0, 1, 2, 3] * 4, dtype=torch.long)
+    clusters = torch.tensor([0, 1, 2, 3] * 4, dtype=torch.long)
+    images = torch.randint(
+        0, 256, (n_pool, 3, 32, 32), dtype=torch.uint8, generator=generator
+    )
+    data = _materialized(images, labels, clusters)
+    model = VisionTransformerClassifier(
+        ViTConfig(
+            image_size=32,
+            patch_size=16,
+            encoder_dim=16,
+            encoder_depth=1,
+            encoder_heads=2,
+            mlp_ratio=1.0,
+            num_classes=4,
+            final_logit_scale=10.0,
+        )
+    )
+    config = mgd.Config(
+        seed=0,
+        batch_size=8,
+        eval_batch_size=8,
+        meta_steps=1,
+        inner_lr=1e-3,
+        weight_decay=0.0,
+        temperature=1.0,
+        outer_step_kl=1e-3,
+        branching_factor=2,
+        search_dtype="fp64",
+    )
+    spec = mgd.build_spec(labels, clusters, data.cluster_base_masses, num_classes=4)
+
+    try:
+        result = mgd.run_search_at_depth(
+            config, spec, data, depth_epochs=1, device=torch.device("cpu"), model=model
+        )
+    finally:
+        torch.use_deterministic_algorithms(False)
+
+    assert result["search_dtype"] == "fp64"
+    assert torch.isfinite(torch.tensor(result["metagradient_at_z0"])).all()
+    assert torch.isfinite(torch.tensor(result["history"][0]["gradient_norm"]))
+    multipliers = torch.tensor(result["selected_multipliers"])
+    assert torch.all(multipliers > 0)
+    assert torch.isfinite(multipliers).all()
+
