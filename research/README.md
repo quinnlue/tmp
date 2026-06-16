@@ -29,6 +29,7 @@ winners, which is the most interesting result here (see the synthesis below).
 | 06 | [MGD granularity — ImageNet-LT](06-mgd-granularity-imagenetlt.md) | Per-class / per-cluster / per-example on a frozen DINOv2 linear head and a full ResNet-9, balanced objective. **Per-class wins** (clusters far more competitive when the backbone trains). |
 | 07 | [MGD granularity — CIFAR100-LT / ViT-Tiny](07-mgd-granularity-cifar100lt-vit.md) | The capstone: all three granularities on a trainable ViT-Tiny, two-stage (fp32 REPLAY search → full-recipe reeval). **Per-cluster wins (+1.32).** |
 | 08 | [Environment & reproduction](08-environment-and-reproduction.md) | Laptop/VM environments, data caches, per-experiment run commands, and the consolidated engineering gotchas. |
+| 09 | [Linear-probe MGD on ImageNet-100-LT-16k + transfer](09-linear-probe-mgd-imagenet100lt.md) | Frozen DINOv2 linear-head MGD (per-class/cluster/example vs uniform + class-prior oracle) on the canonical dataset with the val set as objective; then transfer of the learned per-example weights to a from-scratch ViT-Tiny. Reports both stages' test metrics. |
 
 Suggested reading order: 01 → 02 → 03 → 04 → 05 → 06 → 07. The metasmoothness work
 (02–03) establishes *which* routines are curatable; the MGD comparisons (05–07)
